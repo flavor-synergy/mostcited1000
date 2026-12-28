@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent
 SECTIONS = ("questions", "methods", "results", "conclusions", "limitations")
 WINDOW_DAYS = 1000
 MAX_PDF = 50 * 1024 * 1024
-MAX_TEXT = 95_000
+MAX_TEXT = 400_000
 FULLTEXT_REQUIRED_EXIT = 42
 FULLTEXT_MODES = {"full_text", "manual_full_text", "manual_partial_text"}
 
