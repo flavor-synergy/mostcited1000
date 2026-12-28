@@ -1,0 +1,202 @@
+name: MostCited1000 Daily Edition
+on:
+  schedule:
+    - cron: '17 15 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Demo (offline), preview (live but not published), or publish (requires PUBLISH_ENABLED)'
+        type: choice
+        options:
+          - demo
+          - preview
+          - publish
+        default: preview
+        required: true
+
+permissions:
+  contents: write
+concurrency:
+  group: mostcited1000-daily
+  cancel-in-progress: false
+
+jobs:
+  daily:
+    if: github.event_name == 'workflow_dispatch' || vars.DAILY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      POST_TIMEZONE: ${{ vars.POST_TIMEZONE || 'America/New_York' }}
+      OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-6.1-terra' }}
+      IG_GRAPH_HOST: ${{ vars.IG_GRAPH_HOST || 'graph.instagram.com' }}
+      IG_API_VERSION: ${{ vars.IG_API_VERSION }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run offline safety tests
+        run: python -m unittest discover -s tests -v
+      - name: Choose safe run mode
+        id: mode
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.mode }}
+          PUBLISH_ENABLED: ${{ vars.PUBLISH_ENABLED }}
+          PRIVATE_REPO: ${{ github.event.repository.private }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mode="preview"
+          if [[ "$EVENT" == "workflow_dispatch" ]]; then
+            mode="$INPUT_MODE"
+          elif [[ "$PUBLISH_ENABLED" == "true" ]]; then
+            mode="publish"
+          fi
+          if [[ "$mode" == "publish" ]]; then
+            [[ "$PUBLISH_ENABLED" == "true" ]] || { echo "::error::Set PUBLISH_ENABLED=true only after preview and account setup."; exit 1; }
+            [[ "$PRIVATE_REPO" == "false" ]] || { echo "::error::The built-in raw GitHub image-hosting mode requires a public repository. Stay in preview mode or configure a separate public media host."; exit 1; }
+            [[ "$GITHUB_REF_NAME" == "$DEFAULT_BRANCH" ]] || { echo "::error::Publish only from the default branch."; exit 1; }
+          fi
+          echo "selected=$mode" >> "$GITHUB_OUTPUT"
+      - name: Generate carousel
+        id: render
+        env:
+          MODE: ${{ steps.mode.outputs.selected }}
+          OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          if [[ "$MODE" == "demo" ]]; then
+            python mostcited.py demo --out build/post || status=$?
+          elif [[ "$MODE" == "preview" ]]; then
+            python mostcited.py generate --preview-only --out build/post || status=$?
+          else
+            python mostcited.py generate --out build/post || status=$?
+          fi
+          if [[ "$status" == "42" ]]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "needs_fulltext=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$status" != "0" ]]; then
+            exit "$status"
+          else
+            echo "needs_fulltext=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$status" == "0" && -f build/post/manifest.json ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Persist full-text review request (public metadata only)
+        if: steps.mode.outputs.selected != 'demo' && github.ref_name == github.event.repository.default_branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Avoid git add of unrelated files (especially private papers).
+          if [[ -f state/fulltext_request.json ]] || git ls-files --error-unmatch state/fulltext_request.json >/dev/null 2>&1; then
+            git config user.name "MostCited1000 Bot"
+            git config user.email "mostcited1000-bot@users.noreply.github.com"
+            git add -A -- state/fulltext_request.json
+            if ! git diff --cached --quiet; then
+              git commit -m "Update full-text review request"
+              git push
+            fi
+          fi
+      - name: Save missing full-text request
+        if: steps.render.outputs.needs_fulltext == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mostcited1000-fulltext-request
+          path: state/fulltext_request.json
+          retention-days: 30
+          if-no-files-found: error
+      - name: Notify owner — full text needed
+        if: steps.render.outputs.needs_fulltext == 'true'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          req = json.loads(Path("state/fulltext_request.json").read_text())
+          paper = req["paper"]
+          # Text comes from the public record. Write a summary, not shell commands.
+          title = paper["title"].replace("<", "&lt;").replace(">", "&gt;")
+          reason = {"abstract_only": "Only the abstract was accessible",
+                    "partial_full_text": "PDF extraction was incomplete",
+                    "unavailable": "No usable source text was accessible"}.get(req["reason"], "Full text unavailable")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write(f"## Full text required — publication on hold\n\n**{title}**\n\n")
+              f.write(f"- OpenAlex ID: {paper['openalex_id']}\n- Citations: {paper['citations']:,}\n- Reason: {reason}\n")
+              f.write(f"- Original paper: {req['source_url']}\n\n")
+              f.write("Download the original PDF using your authorized access. Pull the latest repository, run the local review-pdf and approve-review commands in the README, and push the reviewed summary only. Re-run the workflow. No paper has been posted or marked as featured.\n")
+          PY
+          echo "::error::Full text required. See the workflow summary and mostcited1000-fulltext-request artifact."
+          # Intentionally fail, so configured GitHub Actions failure notifications fire.
+          exit 1
+      - name: Save carousel for review
+        if: steps.render.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mostcited1000-carousel
+          path: build/post/
+          retention-days: 30
+          if-no-files-found: error
+      - name: Make images available to Instagram
+        if: steps.mode.outputs.selected == 'publish' && steps.render.outputs.ready == 'true'
+        id: host
+        env:
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "$IG_USER_ID" && -n "$IG_ACCESS_TOKEN" && -n "$IG_API_VERSION" ]] || { echo "::error::Configure Instagram credentials and API version first."; exit 1; }
+          path=$(python -c "import json; p=json.load(open('build/post/manifest.json'))['paper']; print('public/'+p['selected_date']+'/'+p['openalex_id'])")
+          mkdir -p "$path"
+          cp build/post/slide_*.jpg "$path/"
+          git config user.name "MostCited1000 Bot"
+          git config user.email "mostcited1000-bot@users.noreply.github.com"
+          git add -- "$path"
+          git diff --cached --quiet || git commit -m "Host MostCited1000 carousel images"
+          git push
+          revision=$(git rev-parse HEAD)
+          echo "image_base_url=https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$revision/$path" >> "$GITHUB_OUTPUT"
+      - name: Create Instagram carousel containers
+        if: steps.mode.outputs.selected == 'publish' && steps.render.outputs.ready == 'true'
+        env:
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          IMAGE_BASE: ${{ steps.host.outputs.image_base_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python mostcited.py prepare --out build/post --image-base-url "$IMAGE_BASE"
+          git add state/pending.json
+          git commit -m "Record pending Instagram carousel before publishing"
+          git push
+      - name: Publish and record paper
+        if: steps.mode.outputs.selected == 'publish' && steps.render.outputs.ready == 'true'
+        env:
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never re-run this step on an uncertain result. The committed pending
+          # record blocks subsequent runs until reconciled.
+          set +e
+          python mostcited.py publish --confirm
+          status=$?
+          set -e
+          # Persist attempted_at even on a failed or uncertain publish.
+          git add -A state/
+          if ! git diff --cached --quiet; then
+            git commit -m "Record Instagram publish outcome"
+            git push
+          fi
+          exit "$status"
