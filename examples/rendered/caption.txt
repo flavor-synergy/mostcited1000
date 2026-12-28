@@ -1,0 +1,23 @@
+MOSTCITED1000 — DESIGN PREVIEW
+
+Global cancer statistics 2022: GLOBOCAN estimates of incidence and mortality worldwide for 36 cancers in 185 countries
+CA: A Cancer Journal for Clinicians | Published 2024-04-04
+
+47,420 OpenAlex citations as of 2026-12-28.
+Eligible publication dates: 2024-04-03 through 2026-12-28 (inclusive).
+Sample only; rolling-window rank not verified.
+
+Authors: Freddie Bray; Mathieu Laversanne; Hyuna Sung; Jacques Ferlay; Rebecca L. Siegel; Isabelle Soerjomataram; Ahmedin Jemal
+Institutions: International Agency for Research on Cancer (IARC); American Cancer Society
+
+Classification: Health Sciences / Medicine / Oncology / Global Cancer Incidence and Screening
+
+Swipe for the study's questions, methods, findings, conclusions and limitations.
+
+Evidence: Publisher article (sample). AI-assisted summary; consult the original research for details. Citation counts measure influence, not scientific quality.
+
+Original paper: https://doi.org/10.3322/caac.21834
+OpenAlex: https://openalex.org/works/W4393935425
+Edition 2026-12-28 | W4393935425
+
+#research #academia #phd #science #GlobalCancerIncidenceAndScreening

@@ -1,0 +1,52 @@
+{
+  "paper": {
+    "openalex_id": "W4393935425",
+    "doi": "10.3322/caac.21834",
+    "title": "Global cancer statistics 2022: GLOBOCAN estimates of incidence and mortality worldwide for 36 cancers in 185 countries",
+    "publication_date": "2024-04-04",
+    "citations": 47420,
+    "selected_date": "2026-12-28",
+    "overall_order": null,
+    "field_rank": null,
+    "journal": "CA: A Cancer Journal for Clinicians",
+    "authors": ["Freddie Bray", "Mathieu Laversanne", "Hyuna Sung", "Jacques Ferlay", "Rebecca L. Siegel", "Isabelle Soerjomataram", "Ahmedin Jemal"],
+    "authors_truncated": false,
+    "institutions": ["International Agency for Research on Cancer (IARC)", "American Cancer Society"],
+    "taxonomy": {
+      "domain": "Health Sciences",
+      "field": "Medicine",
+      "subfield": "Oncology",
+      "topic": "Global Cancer Incidence and Screening"
+    },
+    "type": "article",
+    "open_access": true
+  },
+  "summary": {
+    "questions": [
+      {"text": "What was the global burden of cancer in 2022, in terms of new diagnoses and deaths?", "source_id": "Introduction"},
+      {"text": "How did the burden vary across regions, and how might population growth and aging affect it by 2050?", "source_id": "Introduction"}
+    ],
+    "methods": [
+      {"text": "Researchers analyzed GLOBOCAN estimates for 36 cancer types across 185 countries and territories.", "source_id": "Data sources and methods"},
+      {"text": "National estimates used available incidence and mortality information, supplemented by modeling when needed.", "source_id": "Data sources and methods"},
+      {"text": "The 2050 projection applied demographic changes while assuming cancer rates stayed constant.", "source_id": "The future cancer incidence burden in 2050"}
+    ],
+    "results": [
+      {"text": "An estimated 20 million new cancer cases and 9.7 million cancer deaths occurred globally in 2022.", "source_id": "Abstract"},
+      {"text": "Lung cancer was the most diagnosed cancer (about 2.5 million cases) and caused the most cancer deaths (about 1.8 million).", "source_id": "Abstract"},
+      {"text": "The demographic projection suggests more than 35 million new cases in 2050 — roughly 77% more than in 2022, if rates remain constant.", "source_id": "The future cancer incidence burden in 2050"}
+    ],
+    "conclusions": [
+      {"text": "The authors emphasize the need for cancer control strategies that respond to large differences in burden among world regions.", "source_id": "Conclusions"},
+      {"text": "They argue that investing in prevention focused on modifiable risk factors could reduce future cancer diagnoses and deaths.", "source_id": "Conclusions"}
+    ],
+    "limitations": [
+      {"text": "The national estimates depend on how representative and reliable each country's available cancer data are.", "source_id": "Data sources and methods"},
+      {"text": "Some estimates rely on models because direct national incidence or mortality information is incomplete.", "source_id": "Data sources and methods"},
+      {"text": "The 2050 calculation is a conditional projection, not a forecast that accounts for changes in cancer rates.", "source_id": "The future cancer incidence burden in 2050"}
+    ]
+  },
+  "evidence_mode": "publisher_article",
+  "evidence_urls": ["https://doi.org/10.3322/caac.21834", "https://openalex.org/works/W4393935425", "https://pubmed.ncbi.nlm.nih.gov/38572751/"],
+  "sample": true
+}
