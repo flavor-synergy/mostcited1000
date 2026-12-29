@@ -135,7 +135,8 @@ class SummaryTests(unittest.TestCase):
             self.assertEqual(len(list(out.glob("slide_*.jpg"))), 7)
 
     def test_missing_full_text_uses_abstract(self):
-        e = m.get_evidence({"doi": "10.1234/test", "abstract_inverted_index":{"Result": [0], "reported.": [1]}})
+        with patch.object(m, "europe_pmc_fulltext", return_value=None):
+            e = m.get_evidence({"doi": "10.1234/test", "abstract_inverted_index":{"Result": [0], "reported.": [1]}})
         self.assertEqual(e["mode"], "abstract_only")
         self.assertEqual(e["chunks"][0]["text"], "Result reported.")
 
@@ -234,10 +235,100 @@ class FullTextReviewTests(unittest.TestCase):
     def test_full_pdf_preferred_over_partial(self):
         candidate=work(27,900)
         candidate["locations"]=[{"is_oa":True,"pdf_url":"https://example.com/partial.pdf"},{"is_oa":True,"pdf_url":"https://example.com/full.pdf"}]
-        with patch.object(m,"download_public",return_value=b"%PDF"), patch.object(m,"extract_pdf",side_effect=[([{"id":"page_1","text":"partial"}],True),([{"id":"page_1","text":"complete"}],False)]):
+        with patch.object(m,"europe_pmc_fulltext",return_value=None), patch.object(m,"download_public",return_value=b"%PDF"), patch.object(m,"extract_pdf",side_effect=[([{"id":"page_1","text":candidate["title"]+" partial"}],True),([{"id":"page_1","text":candidate["title"]+" complete"}],False)]):
             evidence=m.get_evidence(candidate)
         self.assertEqual(evidence["mode"],"full_text")
         self.assertIn("https://example.com/full.pdf",evidence["urls"])
+
+
+class RetrievalTests(unittest.TestCase):
+    def setUp(self):
+        self.paper = work(42, 100)
+        self.paragraph = "This fictional experiment describes the protocol and the observed outcome in a simulated sample. " * 15
+
+    def jats(self, doi="10.1111/example.42", body=True):
+        p = self.paragraph
+        content = f"<body><sec><title>Methods</title><p>{p}</p><p>{p}</p></sec><sec><title>Results</title><p>{p}</p><p>{p}</p></sec></body>" if body else ""
+        return f"<article><front><article-meta><article-id pub-id-type='doi'>{doi}</article-id><title-group><article-title>{self.paper['title']}</article-title></title-group><abstract><p>Abstract only.</p></abstract></article-meta></front>{content}<back><ref-list><p>Excluded reference</p></ref-list></back></article>".encode()
+
+    def html(self, doi="10.1111/example.42", full=True):
+        p = self.paragraph
+        content = ("<h2>Methods</h2>" + f"<p>{p}</p>"*3 + "<h2>Results</h2>" + f"<p>{p}</p>"*3) if full else ""
+        return f"<html><head><meta name='citation_doi' content='{doi}'><meta name='citation_title' content='{self.paper['title']}'><meta name='citation_pdf_url' content='/article.pdf'></head><body><article><section class='abstract'><h2>Abstract</h2><h3>Methods</h3><p>{p}</p><h3>Results</h3><p>{p}</p></section>{content}<section class='references'><p>Excluded reference.</p></section></article></body></html>".encode()
+
+    def test_cached_pdf_key_not_saved(self):
+        self.paper.update(open_access={"is_oa":True},has_content={"pdf":True})
+        pages=[{"id":"page_1","text":self.paper["title"]+" article text"}]
+        with patch.dict(os.environ, {"OPENALEX_API_KEY":"test-secret"}), patch.object(m,"download_public",return_value=b"%PDF") as download, patch.object(m,"extract_pdf",return_value=(pages,False)), patch.object(m,"europe_pmc_fulltext") as pmc:
+            evidence=m.get_evidence(self.paper)
+        self.assertEqual(evidence["mode"],"full_text")
+        download.assert_called_once_with("https://content.openalex.org/works/W42.pdf?api_key=test-secret")
+        pmc.assert_not_called()
+        self.assertNotIn("test-secret",json.dumps(evidence))
+
+    def test_wrong_pdf_cannot_be_used(self):
+        self.paper["locations"]=[{"is_oa":True,"pdf_url":"https://example.com/wrong.pdf"}]
+        with patch.object(m,"europe_pmc_fulltext",return_value=None), patch.object(m,"download_public",return_value=b"%PDF"), patch.object(m,"extract_pdf",return_value=([{"id":"page_1","text":"A different article"}], False)):
+            self.assertEqual(m.get_evidence(self.paper)["mode"],"unavailable")
+
+    def test_europe_pmc_only_exact_open_access(self):
+        self.paper["open_access"]={"is_oa": False}
+        result={"resultList":{"result":[{"doi":"10.1111/example.99","isOpenAccess":"Y","pmcid":"PMC1"},{"doi":"10.1111/example.42","isOpenAccess":"N","pmcid":"PMC2"},{"doi":"10.1111/example.42","isOpenAccess":"Y","pmcid":"PMC42"}]}}
+        with patch.object(m,"request_json",return_value=result), patch.object(m,"download_public",return_value=self.jats()) as download:
+            evidence=m.get_evidence(self.paper)
+        self.assertEqual(evidence["mode"],"full_text")
+        self.assertIn("https://europepmc.org/articles/PMC42", evidence["urls"])
+        self.assertIn("PMC42/fullTextXML", download.call_args.args[0])
+        self.assertNotIn("Excluded reference",json.dumps(evidence))
+
+    def test_xml_wrong_doi_or_missing_body_rejected(self):
+        for data in [self.jats(doi="10.1111/example.99"), self.jats(body=False)]:
+            with self.assertRaises(ValueError):
+                m.extract_xml_fulltext(data,self.paper,"jats")
+
+    def test_structured_openalex_fallback(self):
+        self.paper.update(open_access={"is_oa":True},has_content={"grobid_xml":True})
+        p=self.paragraph
+        xml=f"<TEI xmlns='http://www.tei-c.org/ns/1.0'><teiHeader><fileDesc><titleStmt><title>{self.paper['title']}</title></titleStmt></fileDesc></teiHeader><text><body><div><head>Methods</head><p>{p}</p><p>{p}</p></div><div><head>Results</head><p>{p}</p></div></body></text></TEI>".encode()
+        with patch.dict(os.environ,{"OPENALEX_API_KEY":"test-secret"}), patch.object(m,"europe_pmc_fulltext",return_value=None), patch.object(m,"download_public",return_value=xml) as download:
+            evidence=m.get_evidence(self.paper)
+        self.assertEqual(evidence["mode"],"full_text")
+        self.assertIn("W42.grobid-xml?api_key=",download.call_args.args[0])
+        self.assertNotIn("test-secret",json.dumps(evidence))
+
+    def test_verified_publisher_body(self):
+        self.paper["locations"]=[{"is_oa":True,"landing_page_url":"https://example.com/paper"}]
+        with patch.object(m,"europe_pmc_fulltext",return_value=None), patch.object(m,"download_public",side_effect=[self.html(),RuntimeError("PDF unavailable")]):
+            evidence=m.get_evidence(self.paper)
+        self.assertEqual(evidence["mode"],"full_text")
+        self.assertIn("html_1",json.dumps(evidence))
+        self.assertNotIn("Excluded reference",json.dumps(evidence))
+
+    def test_html_abstract_only_and_wrong_doi(self):
+        pages, incomplete, links=m.extract_html_fulltext(self.html(full=False),self.paper,"https://example.com/paper")
+        self.assertEqual(pages,[])
+        self.assertFalse(incomplete)
+        self.assertEqual(links,["https://example.com/article.pdf"])
+        with self.assertRaises(ValueError):
+            m.extract_html_fulltext(self.html(doi="10.1111/example.99"),self.paper,"https://example.com/paper")
+
+    def test_body_truncation_not_full_text(self):
+        with patch.object(m,"MAX_TEXT",4000):
+            chunks,incomplete=m.extract_xml_fulltext(self.jats(),self.paper,"jats")
+        self.assertTrue(incomplete)
+        self.assertTrue(chunks)
+
+    def test_public_get_retries_503(self):
+        from io import BytesIO
+        from unittest.mock import MagicMock
+        from urllib.error import HTTPError
+        response=BytesIO(b"image bytes")
+        response.headers={}
+        opener=MagicMock()
+        opener.open.side_effect=[HTTPError("https://example.com/?key=secret",503,"busy",{},None),response]
+        with patch.object(m,"validate_public_url"), patch.object(m,"build_opener",return_value=opener), patch.object(m.time,"sleep"):
+            self.assertEqual(m.download_public("https://example.com/image"),b"image bytes")
+        self.assertEqual(opener.open.call_count,2)
 
 
 class RenderingTests(unittest.TestCase):

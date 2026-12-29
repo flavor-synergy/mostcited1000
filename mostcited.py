@@ -12,7 +12,7 @@ import socket
 import sys
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit, urljoin
 from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
 from zoneinfo import ZoneInfo
 
@@ -251,16 +251,34 @@ class PublicRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def download_public(url, limit=MAX_PDF, timeout=40):
+def download_public(url, limit=MAX_PDF, timeout=40, retries=2):
+    """Retry only safe GETs; never retry an Instagram publishing POST."""
     validate_public_url(url)
     opener = build_opener(PublicRedirect())
-    with opener.open(Request(url, headers={"User-Agent": UA}), timeout=timeout) as r:
-        if r.headers.get("Content-Length") and int(r.headers["Content-Length"]) > limit:
-            raise ValueError("Source exceeds download size limit.")
-        data = r.read(limit + 1)
-        if len(data) > limit:
-            raise ValueError("Source exceeds download size limit.")
-        return data
+    host = urlsplit(url).hostname
+    for attempt in range(retries + 1):
+        try:
+            with opener.open(Request(url, headers={"User-Agent": UA}), timeout=timeout) as r:
+                if r.headers.get("Content-Length") and int(r.headers["Content-Length"]) > limit:
+                    raise ValueError("Source exceeds download size limit.")
+                data = r.read(limit + 1)
+                if len(data) > limit:
+                    raise ValueError("Source exceeds download size limit.")
+                return data
+        except HTTPError as exc:
+            if attempt < retries and (exc.code == 429 or 500 <= exc.code <= 599):
+                print(f"{host}: transient HTTP {exc.code}; retrying GET.", file=sys.stderr)
+                time.sleep(min(3 * 2 ** attempt, 15))
+                continue
+            # Do not expose request URLs (which may contain an API key).
+            raise RuntimeError(f"{host}: HTTP {exc.code} while downloading.") from None
+        except (URLError, TimeoutError):
+            if attempt < retries:
+                print(f"{host}: temporary network error; retrying GET.", file=sys.stderr)
+                time.sleep(min(3 * 2 ** attempt, 15))
+                continue
+            raise RuntimeError(f"{host}: download failed.") from None
+    raise RuntimeError("Download failed.")
 
 
 def extract_pdf(data):
@@ -291,8 +309,209 @@ def extract_pdf(data):
     return pages, incomplete
 
 
+def evidence_identity(work, titles, dois):
+    """Verify source metadata, not a DOI found in an unrelated reference list."""
+    import unicodedata
+    def compact(text):
+        return re.sub(r"\W+", "", unicodedata.normalize("NFKC", normalize(text)).casefold())
+    expected_title = compact(work.get("title") or work.get("display_name"))
+    expected_doi = doi_key(work.get("doi"))
+    explicit_dois = {doi_key(x) for x in dois if re.match(r"^10\.\d{4,9}/", doi_key(x))}
+    if expected_doi and explicit_dois:
+        return expected_doi in explicit_dois
+    return bool(expected_title and any(compact(x) == expected_title for x in titles if x))
+
+
+def pdf_matches_work(work, pages):
+    import unicodedata
+    first = " ".join(c["text"] for c in pages if c["id"] in {"page_1", "page_2", "page_3"})
+    compact = lambda text: re.sub(r"\W+", "", unicodedata.normalize("NFKC", normalize(text)).casefold())
+    title = compact(work.get("title") or work.get("display_name"))
+    doi = doi_key(work.get("doi"))
+    return bool((title and title in compact(first)) or
+                (doi and doi in re.sub(r"\s+", "", first.casefold())))
+
+
+def bounded_body(parts, prefix):
+    """Group complete body paragraphs into evidence chunks; flag real truncation."""
+    parts = [normalize(p) for p in parts if normalize(p)]
+    if sum(map(len, parts)) < 3000:
+        raise ValueError("Insufficient article body text.")
+    chunks, block, total, incomplete = [], "", 0, False
+    def flush():
+        nonlocal block
+        if block:
+            chunks.append({"id": f"{prefix}_{len(chunks) + 1}", "text": block})
+            block = ""
+    for part in parts:
+        if total + len(part) + 1 > MAX_TEXT:
+            incomplete = True
+            break
+        total += len(part) + 1
+        # Keep contiguous paragraphs together for source-quote validation.
+        if block and len(block) + len(part) + 1 > 6500:
+            flush()
+        block = normalize(block + " " + part)
+    flush()
+    if not chunks:
+        raise ValueError("No extractable article body.")
+    return chunks, incomplete
+
+
+def extract_xml_fulltext(data, work, kind):
+    """Parse only the verified JATS or GROBID article body, including textual tables/captions."""
+    import xml.etree.ElementTree as ET
+    if re.search(br"<!ENTITY\s", data, flags=re.I):
+        raise ValueError("XML entity declarations rejected.")
+    root = ET.fromstring(data)
+    for element in root.iter():
+        if isinstance(element.tag, str):
+            element.tag = element.tag.rsplit("}", 1)[-1]
+    get_text = lambda el: normalize(" ".join(el.itertext())) if el is not None else ""
+    if kind == "tei":
+        header = root.find("teiHeader")
+        body = root.find("./text/body")
+        if header is None:
+            raise ValueError("No TEI header.")
+        titles = [get_text(x) for x in header.findall("./fileDesc/titleStmt/title")]
+        dois = [get_text(x) for x in header.iter("idno") if x.get("type", "").lower() == "doi"]
+    else:
+        article = root if root.tag == "article" else root.find("article")
+        if article is None:
+            raise ValueError("No JATS article.")
+        meta = article.find("./front/article-meta")
+        body = article.find("body")
+        if meta is None:
+            raise ValueError("No article metadata.")
+        titles = [get_text(x) for x in meta.findall("./title-group/article-title")]
+        dois = [get_text(x) for x in meta.iter("article-id") if x.get("pub-id-type", "").lower() == "doi"]
+    if body is None or not evidence_identity(work, titles, dois):
+        raise ValueError("Full-text XML does not match the selected paper.")
+    parts, paragraphs = [], 0
+    def walk(el):
+        nonlocal paragraphs
+        tag = el.tag
+        typ = (el.get("type", "") + " " + el.get("sec-type", "")).lower()
+        if tag in {"abstract", "ref-list", "listBibl", "bibliography", "supplementary-material"} or re.search(r"\b(abstract|references|bibliography)\b", typ):
+            return
+        if tag in {"head", "title", "p", "table-wrap", "table", "figure", "fig", "list", "list-item", "item", "disp-formula", "formula"}:
+            value = get_text(el)
+            if value:
+                parts.append(value)
+                if tag == "p" and len(value) >= 50:
+                    paragraphs += 1
+            return
+        for child in el:
+            walk(child)
+    walk(body)
+    if paragraphs < 3:
+        raise ValueError("XML does not contain a substantial article body.")
+    if kind == "tei":
+        headings = [get_text(x).casefold() for x in body.iter("head")]
+        core = {h for h in headings if re.search(r"\b(introduction|background|methods?|results?|findings|discussion|conclusions?|analysis|experiments?|evaluation)\b", h)}
+        if len(core) < 2 or not any(re.search(r"\b(results?|findings|discussion|conclusions?|analysis|evaluation)\b", h) for h in core):
+            raise ValueError("Structured PDF text lacks enough article sections.")
+    return bounded_body(parts, kind)
+
+
+def extract_html_fulltext(data, work, page_url):
+    """Conservative public publisher HTML fallback; reject abstract-only or paywall pages."""
+    from lxml import html
+    from copy import deepcopy
+    soup = html.fromstring(data, parser=html.HTMLParser(no_network=True))
+    def meta_values(*names):
+        wanted = set(names)
+        return [tag.get("content", "") for tag in soup.iter("meta")
+                if (tag.get("name") or tag.get("property") or "").lower() in wanted]
+    titles = meta_values("citation_title", "dc.title", "og:title")
+    dois = meta_values("citation_doi", "dc.identifier", "dc.identifier.doi", "prism.doi")
+    titles += [normalize(x.text_content()) for x in soup.iter("title")]
+    if not evidence_identity(work, titles, dois):
+        raise ValueError("Publisher page does not match the selected paper.")
+    pdf_links = [urljoin(page_url, url) for url in meta_values("citation_pdf_url") if url]
+    body_classes = {"article__body", "article-body", "article-body-content",
+                    "c-article-body", "article-full-text", "fulltext", "article-content",
+                    "article__content", "article-body__content"}
+    body_ids = {"article-body", "full-text", "article-content"}
+    blocks = [el for el in soup.iter() if isinstance(el.tag, str) and (
+        el.get("id") in body_ids or el.get("itemprop") == "articleBody"
+        or set(el.get("class", "").split()) & body_classes)]
+    blocks += [el for el in soup.iter("article", "main") if el not in blocks]
+    excluded_classes = {"abstract", "article-section__abstract", "ref-list", "references",
+                        "bibliography", "article-section__references", "supplementary-material"}
+    # Preserve a discovered PDF link even when the HTML contains only an abstract.
+    for block in blocks:
+        scope = deepcopy(block)
+        for node in list(scope.iterdescendants()):
+            if not isinstance(node.tag, str):
+                continue
+            if (node.tag in {"script","style","nav","aside","header","footer","form","button"}
+                or node.get("id") in {"abstract","references"}
+                or node.get("role") in {"doc-abstract","doc-bibliography"}
+                or set(node.get("class","").split()) & excluded_classes):
+                parent = node.getparent()
+                if parent is not None:
+                    parent.remove(node)
+        parts, paragraphs, core = [], 0, set()
+        skip_level = None
+        for el in scope.iter("h1", "h2", "h3", "h4", "h5", "p", "figcaption", "table", "li"):
+            if el.tag != "table" and next(el.iterancestors("table"), None) is not None:
+                continue
+            if el.tag in {"li", "p"} and next(el.iterancestors("li"), None) is not None:
+                continue
+            value = normalize(" ".join(el.itertext()))
+            if not value:
+                continue
+            if el.tag.startswith("h"):
+                level = int(el.tag[1])
+                low = value.casefold()
+                if skip_level is not None and level <= skip_level:
+                    skip_level = None
+                if re.match(r"^(abstract|references|bibliography|acknowledg(e)?ments|author information|supporting information|supplementary (information|materials?))\b", low):
+                    skip_level = level
+                    continue
+                if skip_level is not None:
+                    continue
+                if re.search(r"\b(introduction|background|methods?|methodology|materials|data sources|results?|findings|discussion|conclusions?|limitations|analysis|experiments?|evaluation)\b", low):
+                    core.add(low)
+                parts.append(value)
+            elif skip_level is None:
+                parts.append(value)
+                if el.tag == "p" and len(value) >= 100:
+                    paragraphs += 1
+        text = " ".join(parts).casefold()
+        if any(marker in text for marker in ("purchase access to this article", "sign in to read the full text", "subscribe to read the full article", "access to full text is restricted")):
+            continue
+        # Don't treat navigation/abstract/references as full text; require scientific sections
+        # and several substantial non-abstract paragraphs.
+        substantive = any(re.search(r"\b(methods?|methodology|materials|results?|findings|discussion|conclusions?|analysis|experiments?|evaluation)\b", h) for h in core)
+        if len(core) >= 2 and substantive and paragraphs >= 5 and len(text) >= 5000:
+            chunks, incomplete = bounded_body(parts, "html")
+            return chunks, incomplete, pdf_links
+    return [], False, pdf_links
+
+
+def europe_pmc_fulltext(work):
+    doi = doi_key(work.get("doi"))
+    if not doi:
+        return None
+    base = "https://www.ebi.ac.uk/europepmc/webservices/rest/"
+    # Only accept exact DOI matches labeled open access in the repository index.
+    result = request_json(base + "search", params={
+        "query": f'DOI:"{doi}" AND OPEN_ACCESS:Y', "format": "json",
+        "resultType": "core", "pageSize": 5}, retries=1, timeout=25)
+    for item in result.get("resultList", {}).get("result", []):
+        pmcid = normalize(item.get("pmcid"))
+        if doi_key(item.get("doi")) != doi or str(item.get("isOpenAccess", "")).upper() != "Y" or not re.fullmatch(r"PMC[0-9]+", pmcid):
+            continue
+        url = base + pmcid + "/fullTextXML"
+        pages, incomplete = extract_xml_fulltext(download_public(url, limit=15*1024*1024), work, "jats")
+        return pages, incomplete, "https://europepmc.org/articles/" + pmcid
+    return None
+
+
 def get_evidence(work):
-    """Abstract plus indexed OA PDFs. Prefer a complete extraction over partial."""
+    """Retrieve verified public OA full text through several independent routes."""
     chunks, source_urls = [], []
     abstract = normalize(unpack_abstract(work.get("abstract_inverted_index")))
     if abstract:
@@ -300,26 +519,108 @@ def get_evidence(work):
     doi = doi_key(work.get("doi"))
     if doi:
         source_urls.append("https://doi.org/" + doi)
-    candidates = [work.get("best_oa_location") or {}] + (work.get("locations") or [])
-    seen = set()
+    locations = [work.get("best_oa_location") or {}, work.get("primary_location") or {}] + (work.get("locations") or [])
+    oa_locations = [loc for loc in locations if isinstance(loc, dict) and loc.get("is_oa")]
+    public_oa = bool(oa_locations or (work.get("open_access") or {}).get("is_oa"))
+    work_id = work_key(work.get("id"))
+    has = work.get("has_content") or {}
+    content_urls = work.get("content_urls") or {}
+    key = env("OPENALEX_API_KEY")
     partial = None
-    for loc in candidates:
-        url = loc.get("pdf_url")
-        if not url or url in seen or not loc.get("is_oa"):
-            continue
+    seen = set()
+    def accept(parts, incomplete, url, label):
+        nonlocal partial
+        if not parts:
+            return None
+        # Source references never include keys, signed query parameters, or fragments.
+        ref = urlsplit(url)._replace(query="", fragment="").geturl()
+        result = {"mode": "partial_full_text" if incomplete else "full_text",
+                  "urls": list(dict.fromkeys(source_urls + [ref])), "chunks": chunks + parts}
+        if not incomplete:
+            print(f"Full text obtained: {label}.")
+            return result
+        if partial is None or sum(len(c["text"]) for c in result["chunks"]) > sum(len(c["text"]) for c in partial["chunks"]):
+            partial = result
+        return None
+    def try_pdf(url, label, cache=False):
+        if not url or url in seen:
+            return None
         seen.add(url)
-        if len(seen) > 3:
-            break
         try:
-            pages, incomplete = extract_pdf(download_public(url))
-            result = {"mode": "partial_full_text" if incomplete else "full_text",
-                      "urls": list(dict.fromkeys(source_urls+[url])), "chunks": chunks+pages}
-            if not incomplete:
-                return result
-            if partial is None or sum(len(c["text"]) for c in result["chunks"]) > sum(len(c["text"]) for c in partial["chunks"]):
-                partial = result
+            # Only a fixed, trusted OpenAlex content URL receives the key.
+            download_url = url + "?" + urlencode({"api_key": key}) if cache else url
+            pages, incomplete = extract_pdf(download_public(download_url))
+            if not pdf_matches_work(work, pages):
+                raise ValueError("PDF does not match the indexed title or DOI.")
+            return accept(pages, incomplete, url, label)
         except Exception:
-            print("An open-access PDF could not be downloaded or parsed; trying other indexed copies.", file=sys.stderr)
+            print(f"{label}: unavailable or incomplete; trying another source.", file=sys.stderr)
+            return None
+
+    # 1. OpenAlex's own cached OA PDF, served independently of publisher web servers.
+    if key and public_oa and re.fullmatch(r"W[0-9]+", work_id) and (has.get("pdf") or content_urls.get("pdf")):
+        result = try_pdf(f"https://content.openalex.org/works/{work_id}.pdf", "OpenAlex cached PDF", cache=True)
+        if result:
+            return result
+
+    # 2. Europe PMC's authorized full-text XML, exact DOI match.
+    if doi:
+        try:
+            repository = europe_pmc_fulltext(work)
+            if repository:
+                parts, incomplete, url = repository
+                result = accept(parts, incomplete, url, "Europe PMC full-text XML")
+                if result:
+                    return result
+        except Exception:
+            print("Europe PMC full text unavailable; trying another source.", file=sys.stderr)
+
+    # 3. Direct open-access PDFs indexed in OpenAlex.
+    pdf_urls = list(dict.fromkeys(loc.get("pdf_url") for loc in oa_locations if loc.get("pdf_url")))
+    for url in pdf_urls[:3]:
+        result = try_pdf(url, "Indexed open-access PDF")
+        if result:
+            return result
+
+    # 4. OpenAlex's structured text is a useful alternative when PDF extraction fails.
+    if key and public_oa and re.fullmatch(r"W[0-9]+", work_id) and (has.get("grobid_xml") or content_urls.get("grobid_xml") or content_urls.get("grobid-xml")):
+        url = f"https://content.openalex.org/works/{work_id}.grobid-xml"
+        try:
+            data = download_public(url + "?" + urlencode({"api_key": key}), limit=20*1024*1024)
+            parts, incomplete = extract_xml_fulltext(data, work, "tei")
+            result = accept(parts, incomplete, url, "OpenAlex structured full text")
+            if result:
+                return result
+        except Exception:
+            print("OpenAlex structured full text unavailable; trying another source.", file=sys.stderr)
+
+    # 5. Explicit OA landing pages, including PDF links discovered in citation metadata.
+    landing_urls = list(dict.fromkeys(loc.get("landing_page_url") for loc in oa_locations if loc.get("landing_page_url")))
+    # Some OpenAlex records give only an OA URL without a location object.
+    oa_url = (work.get("open_access") or {}).get("oa_url")
+    if public_oa and oa_url and oa_url not in landing_urls and oa_url not in seen:
+        landing_urls.append(oa_url)
+    for url in landing_urls[:3]:
+        try:
+            data = download_public(url, limit=20*1024*1024)
+            if data.startswith(b"%PDF"):
+                pages, incomplete = extract_pdf(data)
+                if not pdf_matches_work(work, pages):
+                    raise ValueError("Landing-page PDF does not match selected work.")
+                result = accept(pages, incomplete, url, "Open-access landing-page PDF")
+                if result:
+                    return result
+                continue
+            parts, incomplete, links = extract_html_fulltext(data, work, url)
+            for pdf_url in links[:1]:
+                result = try_pdf(pdf_url, "Publisher-linked open-access PDF")
+                if result:
+                    return result
+            result = accept(parts, incomplete, url, "Publisher or repository HTML")
+            if result:
+                return result
+        except Exception:
+            print("Open-access landing page unavailable or not verifiable as full text.", file=sys.stderr)
     if partial:
         return partial
     return {"mode": "abstract_only" if abstract else "unavailable",
@@ -470,12 +771,7 @@ def manual_pdf_review(args):
     except Exception:
         raise RuntimeError("Could not extract usable PDF text. Obtain a searchable PDF; do not commit the file.") from None
     # Compare normalized title/DOI on the first few pages, not in references.
-    first = " ".join(c["text"] for c in pages if int(c["id"].split("_")[1]) <= 3)
-    compact = lambda text: re.sub(r"\W+", "", text.casefold())
-    title_match = compact(paper["title"]) in compact(first)
-    doi = doi_key(paper.get("doi"))
-    doi_match = bool(doi and doi in re.sub(r"\s+", "", first.casefold()))
-    if not (title_match or doi_match):
+    if not pdf_matches_work(paper, pages):
         raise RuntimeError("PDF title/DOI could not be matched on the first three pages. Check the selected paper and use a searchable copy.")
     if incomplete and not args.accept_partial:
         raise RuntimeError("PDF text extraction is incomplete. Try a better copy, or use --accept-partial only after checking which text is missing.")
