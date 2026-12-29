@@ -1,0 +1,64 @@
+{
+  "identity": {
+    "openalex_id": "W4393935425",
+    "doi": "10.3322/caac.21834",
+    "title_key": "globalcancerstatistics2022globocanestimatesofincidenceandmortalityworldwidefor36cancersin185countries|freddieianbray"
+  },
+  "evidence_mode": "manual_full_text",
+  "summary": {
+    "questions": [
+      {
+        "text": "How did cancer cases and deaths vary worldwide and across regions in 2022?",
+        "source_id": "page_2"
+      },
+      {
+        "text": "How many new cancer cases might occur worldwide in 2050?",
+        "source_id": "page_2"
+      }
+    ],
+    "methods": [
+      {
+        "text": "Researchers used the best available national cancer incidence and mortality data to build estimates.",
+        "source_id": "page_2"
+      },
+      {
+        "text": "The 2050 projection used population forecasts and assumed cancer rates would remain constant.",
+        "source_id": "page_3"
+      }
+    ],
+    "results": [
+      {
+        "text": "An estimated 20 million new cancer cases and 9.7 million cancer deaths occurred worldwide in 2022.",
+        "source_id": "page_4"
+      },
+      {
+        "text": "Lung cancer accounted for an estimated 12.4% of new cancer cases and 18.7% of cancer deaths globally in 2022.",
+        "source_id": "page_12"
+      },
+      {
+        "text": "With cancer rates held constant, the authors projected over 35 million new cases in 2050, up 77% from 2022.",
+        "source_id": "page_28"
+      }
+    ],
+    "conclusions": [
+      {
+        "text": "The authors call for expanded cancer control measures tailored to different regional and development contexts.",
+        "source_id": "page_29"
+      },
+      {
+        "text": "The authors conclude that investment in prevention could avert millions of future cancer diagnoses.",
+        "source_id": "page_29"
+      }
+    ],
+    "limitations": [
+      {
+        "text": "High-quality cancer incidence and mortality data remain scarce in many lower-development countries.",
+        "source_id": "page_28"
+      },
+      {
+        "text": "The 2022 estimates do not reflect the COVID-19 pandemic's impact because they largely extrapolate from pre-2020 data.",
+        "source_id": "page_29"
+      }
+    ]
+  }
+}
