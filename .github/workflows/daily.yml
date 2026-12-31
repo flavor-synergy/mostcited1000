@@ -92,7 +92,7 @@ jobs:
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Persist full-text review request (public metadata only)
+      - name: Persist paper review request (public metadata only)
         if: steps.mode.outputs.selected != 'demo' && github.ref_name == github.event.repository.default_branch
         shell: bash
         run: |
@@ -107,7 +107,7 @@ jobs:
               git push
             fi
           fi
-      - name: Save missing full-text request
+      - name: Save paper review request
         if: steps.render.outputs.needs_fulltext == 'true'
         uses: actions/upload-artifact@v4
         with:
@@ -115,7 +115,7 @@ jobs:
           path: state/fulltext_request.json
           retention-days: 30
           if-no-files-found: error
-      - name: Notify owner — full text needed
+      - name: Notify owner — paper review needed
         if: steps.render.outputs.needs_fulltext == 'true'
         shell: bash
         run: |
@@ -128,14 +128,20 @@ jobs:
           title = paper["title"].replace("<", "&lt;").replace(">", "&gt;")
           reason = {"abstract_only": "Only the abstract was accessible",
                     "partial_full_text": "PDF extraction was incomplete",
-                    "unavailable": "No usable source text was accessible"}.get(req["reason"], "Full text unavailable")
+                    "unavailable": "No usable source text was accessible",
+                    "summary_validation_failed": "Full text was obtained, but the model summary did not pass validation"}.get(req["reason"], "Manual review needed")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
-              f.write(f"## Full text required — publication on hold\n\n**{title}**\n\n")
+              f.write(f"## Paper review required — publication on hold\n\n**{title}**\n\n")
               f.write(f"- OpenAlex ID: {paper['openalex_id']}\n- Citations: {paper['citations']:,}\n- Reason: {reason}\n")
               f.write(f"- Original paper: {req['source_url']}\n\n")
+              if req.get("reason") == "summary_validation_failed":
+                  f.write("### Final validation diagnostics\n\n")
+                  for issue in req.get("validation_issues", []):
+                      f.write(f"- {issue}\n")
+                  f.write("\nA different or cleaner authorized PDF may help. Review the summary against the source; do not bypass validation.\n\n")
               f.write("Download the original PDF using your authorized access. Pull the latest repository, run the local review-pdf and approve-review commands in the README, and push the reviewed summary only. Re-run the workflow. No paper has been posted or marked as featured.\n")
           PY
-          echo "::error::Full text required. See the workflow summary and mostcited1000-fulltext-request artifact."
+          echo "::error::Paper review required. See the workflow summary and mostcited1000-fulltext-request artifact."
           # Intentionally fail, so configured GitHub Actions failure notifications fire.
           exit 1
       - name: Save carousel for review
