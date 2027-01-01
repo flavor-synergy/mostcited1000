@@ -1,0 +1,56 @@
+{
+  "container_id": "18033842411707403",
+  "account_id": "17841451222075027",
+  "paper": {
+    "openalex_id": "W4362515116",
+    "doi": "10.1007/s11704-026-60308-3",
+    "title": "A Survey of Large Language Models",
+    "publication_date": "2026-05-09",
+    "citations": 9795,
+    "selected_date": "2027-01-01",
+    "overall_order": 4,
+    "field_rank": 2,
+    "journal": "Frontiers of Computer Science",
+    "authors": [
+      "Wayne Xin Zhao",
+      "Kun Zhou",
+      "Junyi Li",
+      "Tianyi Tang",
+      "Zican Dong",
+      "Yupeng Hou",
+      "Beichen Zhang",
+      "Yingqian Min",
+      "Junjie Zhang",
+      "Peiyu Liu",
+      "Xiaolei Wang",
+      "Yifan Du",
+      "Chen Yang",
+      "Yushuo Chen",
+      "Zhipeng Chen",
+      "Jinhao Jiang",
+      "Ruiyang Ren",
+      "Yifan Li",
+      "Xinyu Tang",
+      "Zikang Liu",
+      "Yiwen Hu",
+      "Jian‐Yun Nie",
+      "Ji-Rong Wen"
+    ],
+    "authors_truncated": false,
+    "institutions": [
+      "Renmin University of China",
+      "Université de Montréal"
+    ],
+    "taxonomy": {
+      "domain": "Physical Sciences",
+      "field": "Computer Science",
+      "subfield": "Artificial Intelligence",
+      "topic": "Topic Modeling"
+    },
+    "field_id": "https://openalex.org/fields/17",
+    "type": "review",
+    "open_access": true
+  },
+  "prepared_at": "2027-01-01T15:57:55.692010+00:00",
+  "caption_sha256": "743bc1ec9115714fc0b15af3a8bd7662e68671f5653ae5c13698005539cecd8e"
+}
